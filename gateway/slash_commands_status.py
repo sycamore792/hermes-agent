@@ -301,6 +301,8 @@ class GatewayStatusCommandsMixin:
 
     if TYPE_CHECKING:
         def _profile_scope_for_source(self, source: SessionSource) -> AbstractContextManager: ...
+        def _session_model_override(self, session_key: str) -> dict | None: ...
+        def _rehydrate_session_model_override(self, session_key: str) -> None: ...
 
     async def _handle_status_command(self, event: MessageEvent) -> str:
         """Handle /status command. A caller granted ``status-egress`` without ``status`` gets only the
@@ -542,11 +544,16 @@ class GatewayStatusCommandsMixin:
         context_length = _n(ctx, "context_length")
         suffix = agent_context_suffix(agent) if context_length else ""
         model_name = _clean_str(getattr(agent, "model", "")) if agent is not None else ""
-        if not model_name and (store := self.persistence) is not None:
+        route = None
+        if agent is None:
+            # Nothing resident: show the model the next turn runs and size it against that route, not
+            # the default provider's (a session /model switch would otherwise get the default's window).
+            model_name, route = await self._non_resident_model_route(source, session_entry)
+        elif not model_name and (store := self.persistence) is not None:
             row = await _quiet(lambda: store.aio.sessions.get(session_entry.session_id))
             model_name = _clean_str(row.model or "") if row is not None else ""
         if not context_length:
-            resolved = await self._resolve_route_context(source, model_name)
+            resolved = await self._resolve_route_context(source, model_name, route)
             if resolved is not None:
                 model_name = model_name or resolved.model
                 context_length = _int_value(resolved.context_length)
@@ -558,6 +565,22 @@ class GatewayStatusCommandsMixin:
             )
             suffix = context_window_suffix(context_length, None, model=model_name)
         return used, context_length, model_name, suffix
+
+    async def _non_resident_model_route(self, source, session_entry) -> tuple[str, dict]:
+        """``(model, route)`` for a session with no resident agent, picked the way /status picks them:
+        active /model override -> persisted route -> SessionDB row, with a recorded route that the
+        chat's default no longer runs replaced by that default."""
+        _title, session_row, _tokens, persisted_route = await self._status_session_db_facts(
+            session_entry.session_id)
+        session_key = session_entry.session_key
+        self._rehydrate_session_model_override(session_key)
+        active_override = self._session_model_override(session_key) or {}
+        if not active_override.get("model"):
+            default_route = await asyncio.to_thread(self._status_next_turn_route, source, session_key)
+            persisted_route, session_row = _routes_for_default(default_route, persisted_route, session_row)
+        model_name, _provider, _used, _total, route = _status_model_route(
+            None, active_override, persisted_route, session_row, session_entry)
+        return model_name, route
 
     async def _resolve_route_context(self, source, model_name: str, route: dict | None = None):
         """``_resolve_gateway_model_context`` for a non-resident session, run off the event loop inside

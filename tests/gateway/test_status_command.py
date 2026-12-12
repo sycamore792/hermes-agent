@@ -746,6 +746,32 @@ async def test_context_command_keeps_configured_window_without_resident_agent():
     assert context_lookup.call_args.kwargs["config_context_length"] == 262_144
 
 
+@pytest.mark.asyncio
+async def test_context_command_sizes_session_only_model_switch_without_resident_agent():
+    """A session-only /model switch whose agent was evicted: /context must show the switched model
+    and look its window up on that route, not on the default provider (#168515)."""
+    override = {"model": "kimi-k3", "provider": "kimi-coding",
+                "base_url": "https://api.kimi.com/coding", "api_key": "sk-override"}
+    runner = _runner_with_session_override(override, last_prompt_tokens=79_455)
+    runner.persistence.aio.sessions.get.return_value = _row(model="kimi-k3", billing_provider="kimi-coding")
+    config = {"model": {"default": "default-model", "provider": "openrouter"}}
+
+    def _window(_model, **kw):
+        return 1_048_576 if kw.get("base_url") == override["base_url"] else 200_000
+
+    with patch.object(type(runner), "_resident_agent_for", lambda self, key: None, create=True), patch(
+        "gateway.run._load_gateway_config", return_value=config
+    ), patch("gateway.run._resolve_runtime_agent_kwargs") as default_runtime, patch(
+        "agent.model_metadata.get_model_context_length", side_effect=_window
+    ):
+        result = await runner._handle_context_command(_make_event("/context"))
+
+    assert "kimi-k3" in result
+    assert "Window: 1,048,576 tokens" in result
+    assert "In use: 79,455 / 1,048,576 (8%)" in result
+    default_runtime.assert_not_called()
+
+
 def _stub_agent(**overrides) -> SimpleNamespace:
     """Build a stub agent with the attributes _handle_context_command reads."""
     props = dict(
