@@ -78,6 +78,11 @@ def _worth_registering(name: str, value: str, min_chars: int = _MIN_VALUE_CHARS)
     stripped = value.strip()
     if len(stripped) < min_chars:
         return False
+    # The lowered floor is for passwords, not PINs: a 4-7 digit run is in every amount, timestamp and
+    # reference number, so masking each occurrence corrupts far more than it protects. One repeated
+    # character is filler (``0000``, ``--------``) at any length. Both stay to the ``KEY=VALUE`` pass.
+    if (stripped.isdigit() and len(stripped) < _MIN_VALUE_CHARS) or len(set(stripped)) == 1:
+        return False
     if "\n" in stripped or redact_credential_shapes(stripped, force=True) != stripped:
         return True
     if _has_password_keyword(name) or _is_glued_credential_env(name):  # PGPASSWORD, MYSQL_PWD, SSHPASS
