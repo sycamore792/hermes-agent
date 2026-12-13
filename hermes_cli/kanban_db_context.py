@@ -47,14 +47,16 @@ def _relative_age(ts: Optional[int], now: Optional[int] = None) -> str:
     return f"{delta // 86400}d ago"
 
 
-def _ctx_cap(s: Optional[str], limit: int = _CTX_MAX_FIELD_BYTES) -> str:
-    """Truncate to ``limit`` chars with a visible ellipsis."""
+def _ctx_cap(s: Optional[str], limit: int = _CTX_MAX_FIELD_BYTES, full_text_via: str = "") -> str:
+    """Truncate to ``limit`` chars with a visible ellipsis. ``full_text_via`` names where the
+    uncapped text lives, so a worker reads it there instead of treating the task as unreadable."""
     if not s:
         return ""
     s = s.strip()
     if len(s) <= limit:
         return s
-    return s[:limit] + f"… [truncated, {len(s) - limit} chars omitted]"
+    where = f"; full text: {full_text_via}" if full_text_via else ""
+    return s[:limit] + f"… [truncated, {len(s) - limit} chars omitted{where}]"
 
 
 def _ctx_stamp(ts: int, now: int) -> str:
@@ -105,7 +107,7 @@ def _ctx_header(lines: list[str], task: Task) -> None:
     lines.append("")
     if task.body and task.body.strip():
         lines.append("## Body")
-        lines.append(_ctx_cap(task.body, _CTX_MAX_BODY_BYTES))
+        lines.append(_ctx_cap(task.body, _CTX_MAX_BODY_BYTES, f"kanban_show(task_id='{task.id}')"))
         lines.append("")
 
 
@@ -235,5 +237,5 @@ def _ctx_comments(lines: list[str], comments: list[Comment], now: int) -> None:
         # author-forgery surface was already closed in #22435. See #22452.
         safe_author = (c.author or "").replace("`", "")
         lines.append(f"comment from worker `{safe_author}` at {_ctx_stamp(c.created_at, now)}:")
-        lines.append(_ctx_cap(c.body, _CTX_MAX_COMMENT_BYTES))
+        lines.append(_ctx_cap(c.body, _CTX_MAX_COMMENT_BYTES, f"kanban_show(task_id='{c.task_id}')"))
         lines.append("")
