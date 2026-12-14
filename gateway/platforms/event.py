@@ -23,6 +23,8 @@ _UNSET_SOURCE: SessionSource = cast(SessionSource, None)
 # The pattern matches to end-of-line (not just whitespace-bounded) to handle
 # Windows paths that may contain spaces (e.g. "C:\Users\John Doe\image.png").
 _ATTACHMENT_REF_RE = re.compile(r"^(?:@(?:image|file|url):[^\n]+\n?)+", re.IGNORECASE)
+# A double-quoted span (JSON string values, quoted shell args); its dashes are the user's own text.
+_DOUBLE_QUOTED_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
 
 _MAX_FILENAME_CHARS = 255
 
@@ -385,8 +387,19 @@ class MessageEvent:
             return self.text
         parts = self._command_text().lstrip().split(maxsplit=1)
         args = parts[1] if len(parts) > 1 else ""
-        # iOS auto-corrects -- to — (em dash) and - to – (en dash)
-        return args.replace("\u2014\u2014", "--").replace("\u2014", "--").replace("\u2013", "-")
+        # iOS auto-corrects -- to — (em dash) and - to – (en dash). Undo that outside double-quoted
+        # spans only, so a JSON value like {"label":"A—B"} reaches the command as sent.
+        out, pos = [], 0
+        for m in _DOUBLE_QUOTED_RE.finditer(args):
+            out.append(_undo_dash_autocorrect(args[pos:m.start()]))
+            out.append(m.group(0))
+            pos = m.end()
+        out.append(_undo_dash_autocorrect(args[pos:]))
+        return "".join(out)
+
+
+def _undo_dash_autocorrect(text: str) -> str:
+    return text.replace("\u2014\u2014", "--").replace("\u2014", "--").replace("\u2013", "-")
 
 
 def shared_sender_suffix(event: MessageEvent) -> str:
